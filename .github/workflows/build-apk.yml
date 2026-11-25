@@ -25,8 +25,11 @@ jobs:
       - name: Build APK
         run: gradle assembleDebug
 
+      - name: Rename APK
+        run: mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SortirMedia.apk
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SortirMedia-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: SortirMedia
+          path: app/build/outputs/apk/debug/SortirMedia.apk
