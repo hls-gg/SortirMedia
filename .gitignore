@@ -1,0 +1,33 @@
+# Built application files
+*.apk
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+release/
+
+# Gradle files
+.gradle/
+build/
+app/build/
+
+# Local configuration & keystore
+local.properties
+*.jks
+*.keystore
+keystore_base64.txt
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
