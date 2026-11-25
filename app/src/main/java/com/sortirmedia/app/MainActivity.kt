@@ -22,6 +22,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -212,7 +213,12 @@ class ZoomablePhotoView(context: Context) : AppCompatImageView(context) {
 class MainActivity : AppCompatActivity() {
 
     data class CategoryItem(val folder: String, val key: String)
-    data class SortRecord(val originalFile: File, val movedFile: File, val index: Int)
+    data class SortRecord(
+        val originalFile: File,
+        val movedFile: File?,
+        val index: Int,
+        val wasSkipped: Boolean = false
+    )
 
     private val imageExts = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
     private val videoExts = setOf("mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v")
@@ -225,7 +231,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var filenameText: TextView
     private lateinit var swipeHintText: TextView
+    private lateinit var btnSkipHeader: Button
+    private lateinit var btnUndoHeader: Button
+
+    // State Layar Kosong / Selesai
+    private lateinit var centerStateContainer: LinearLayout
+    private lateinit var centerInfoTitle: TextView
+    private lateinit var centerInfoDesc: TextView
+    private lateinit var btnSortSkipped: Button
+    private lateinit var btnRepeatFolder: Button
     private lateinit var btnPickFolder: Button
+
     private lateinit var cardContainer: FrameLayout
     private lateinit var photoView: ZoomablePhotoView
     private lateinit var videoWrapper: FrameLayout
@@ -255,6 +271,7 @@ class MainActivity : AppCompatActivity() {
     private var mediaFiles: List<File> = emptyList()
     private var currentIndex = 0
     private val historyStack = ArrayDeque<SortRecord>()
+    private val skippedFiles = mutableListOf<File>()
     private var isAnimating = false
     private var currentIsVideo = false
 
@@ -287,7 +304,7 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             val resolvedPath = resolveTreeUriToPath(uri)
             if (resolvedPath != null) {
-                loadDirectory(File(resolvedPath))
+                loadDirectory(File(resolvedPath), allowEmptyCompletion = false)
             } else {
                 Toast.makeText(this, "Pilih folder dari penyimpanan internal HP", Toast.LENGTH_LONG).show()
             }
@@ -309,8 +326,10 @@ class MainActivity : AppCompatActivity() {
         categories = loadCategories()
         setupUi()
         renderCategoryButtons()
+        updateHeaderActionStates()
+
         window.decorView.post {
-            showSettingsDialog(isStartup = true)
+            handleStartupFlow()
         }
     }
 
@@ -335,9 +354,150 @@ class MainActivity : AppCompatActivity() {
         return raw.replace(Regex("[\\\\/:*?\"<>|]"), "").trim()
     }
 
+    private fun getPrefs() = getSharedPreferences("sortir_media_prefs", Context.MODE_PRIVATE)
+
+    private fun saveLastFolder(path: String) {
+        getPrefs().edit().putString("last_folder_path", path).apply()
+    }
+
+    private fun getLastFolder(): File? {
+        val path = getPrefs().getString("last_folder_path", null) ?: return null
+        val dir = File(path)
+        return if (dir.exists() && dir.isDirectory) dir else null
+    }
+
+    private fun handleStartupFlow() {
+        val prefs = getPrefs()
+        val hasSeenTutorial = prefs.getBoolean("has_seen_tutorial", false)
+        if (!hasSeenTutorial) {
+            prefs.edit().putBoolean("has_seen_tutorial", true).apply()
+            showTutorialDialog {
+                continueAfterTutorial()
+            }
+        } else {
+            continueAfterTutorial()
+        }
+    }
+
+    private fun continueAfterTutorial() {
+        val lastDir = getLastFolder()
+        if (lastDir != null) {
+            showLastFolderDialog(lastDir)
+        } else {
+            showSettingsDialog(isStartup = true)
+        }
+    }
+
+    private fun showTutorialDialog(onClose: (() -> Unit)? = null) {
+        val scroll = ScrollView(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val tips = listOf(
+            "1. Pilih Folder Sumber" to "Tap tombol pilih folder (atau tombol 'Folder' di atas kapan saja). Subfolder kategori otomatis dibuat di dalam masing-masing folder yang kamu buka.",
+            "2. Geser atau Tap Kategori" to "Geser kartu ke kanan untuk kategori ke-1, geser ke kiri untuk kategori ke-2, atau tap langsung tombol kategori di bawah.",
+            "3. Lewati (Skip) Jika Ragu" to "Tap 'Skip' (atau tombol 0 / S) kalau bingung mau ditaruh mana. Di akhir sesi bakal ada info jumlah media yang belum tersortir dan opsi untuk menyortir ulang.",
+            "4. Ganti Folder di Tengah Jalan" to "Tap tombol 'Folder' di pojok kanan atas kapan saja untuk pindah ke folder lain tanpa mencampur hasil sortir folder sebelumnya.",
+            "5. Zoom, Video & Undo" to "Cubit foto atau pakai slider untuk zoom. Tap video untuk play/pause. Tap 'Undo' kalau salah mindahin atau salah skip."
+        )
+
+        for ((title, desc) in tips) {
+            val tView = TextView(this).apply {
+                text = title
+                setTextColor(Color.parseColor("#22C55E"))
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(6), 0, dp(2))
+            }
+            val dView = TextView(this).apply {
+                text = desc
+                setTextColor(Color.parseColor("#D4D4D8"))
+                textSize = 12.5f
+                setPadding(0, 0, 0, dp(6))
+            }
+            content.addView(tView)
+            content.addView(dView)
+        }
+
+        scroll.addView(content)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Panduan Penggunaan Sortir Media")
+            .setView(scroll)
+            .setCancelable(onClose == null)
+            .setPositiveButton("Mengerti") { d, _ ->
+                d.dismiss()
+                onClose?.invoke()
+            }
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(createRoundedBg("#18181B", dp(14).toFloat()))
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Color.parseColor("#22C55E"))
+        }
+        dialog.show()
+    }
+
+    private fun showLastFolderDialog(lastDir: File) {
+        val allValidExts = imageExts + videoExts
+        val remainingCount = lastDir.listFiles { file ->
+            file.isFile && file.extension.lowercase() in allValidExts
+        }?.size ?: 0
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+        }
+
+        val folderTitle = TextView(this).apply {
+            text = "Folder terakhir: ${lastDir.name}"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+
+        val folderPathText = TextView(this).apply {
+            text = "${lastDir.absolutePath}\n\nMedia belum tersortir di folder utama: $remainingCount file"
+            setTextColor(Color.parseColor("#A1A1AA"))
+            textSize = 12.5f
+            setPadding(0, dp(6), 0, dp(4))
+        }
+
+        wrapper.addView(folderTitle)
+        wrapper.addView(folderPathText)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Lanjutkan Folder Sebelumnya?")
+            .setView(wrapper)
+            .setPositiveButton("Buka Folder Ini") { d, _ ->
+                d.dismiss()
+                loadDirectory(lastDir, allowEmptyCompletion = true)
+            }
+            .setNegativeButton("Pilih Folder Lain") { d, _ ->
+                d.dismiss()
+                checkStorageAndPickFolder()
+            }
+            .setNeutralButton("Atur Kategori") { d, _ ->
+                d.dismiss()
+                showSettingsDialog(isStartup = true)
+            }
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(createRoundedBg("#18181B", dp(14).toFloat()))
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Color.parseColor("#22C55E"))
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.parseColor("#3B82F6"))
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(Color.parseColor("#A1A1AA"))
+        }
+        dialog.show()
+    }
+
     private fun loadCategories(): MutableList<CategoryItem> {
-        val prefs = getSharedPreferences("sortir_media_prefs", Context.MODE_PRIVATE)
-        val rawJson = prefs.getString("categories_json", null)
+        val rawJson = getPrefs().getString("categories_json", null)
         if (!rawJson.isNullOrEmpty()) {
             try {
                 val arr = JSONArray(rawJson)
@@ -369,10 +529,7 @@ class MainActivity : AppCompatActivity() {
             obj.put("key", cat.key)
             arr.put(obj)
         }
-        getSharedPreferences("sortir_media_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putString("categories_json", arr.toString())
-            .apply()
+        getPrefs().edit().putString("categories_json", arr.toString()).apply()
     }
 
     private fun ensureSubfolders() {
@@ -397,9 +554,10 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#18181B"))
-            setPadding(dp(14), dp(18), dp(14), dp(10))
+            setPadding(dp(14), dp(16), dp(14), dp(10))
         }
 
+        // Baris 1 Header: Judul + Tombol Ganti Folder + Tombol Tutorial
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -407,7 +565,9 @@ class MainActivity : AppCompatActivity() {
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
         }
 
         statusText = TextView(this).apply {
@@ -415,13 +575,16 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#F4F4F5"))
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
 
         filenameText = TextView(this).apply {
             text = "Atur kategori lalu pilih folder"
             setTextColor(Color.parseColor("#A1A1AA"))
-            textSize = 11f
+            textSize = 11.5f
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
             setPadding(0, dp(2), 0, 0)
         }
 
@@ -429,13 +592,37 @@ class MainActivity : AppCompatActivity() {
         titleCol.addView(filenameText)
         topRow.addView(titleCol)
 
-        topRow.addView(createSmallHeaderButton("+ Kategori", "#2563EB") { showQuickAddDialog() })
-        topRow.addView(horizontalSpace(5))
-        topRow.addView(createSmallHeaderButton("Atur", "#3F3F46") { showSettingsDialog(isStartup = false) })
-        topRow.addView(horizontalSpace(5))
-        topRow.addView(createSmallHeaderButton("Undo", "#52525B") { undoLastMove() })
+        topRow.addView(createSmallHeaderButton("Folder", "#0EA5E9") { checkStorageAndPickFolder() })
+        topRow.addView(horizontalSpace(6))
+        topRow.addView(createSmallHeaderButton("?", "#3F3F46") { showTutorialDialog() })
+
+        // Baris 2 Header: Tombol Aksi Cepat
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val btnAddCat = createToolbarButton("+ Kategori", "#2563EB") { showQuickAddDialog() }
+        val btnSettings = createToolbarButton("Atur", "#3F3F46") { showSettingsDialog(isStartup = false) }
+        btnSkipHeader = createToolbarButton("Skip", "#D97706") { skipCurrentMedia() }
+        btnUndoHeader = createToolbarButton("Undo", "#52525B") { undoLastMove() }
+
+        actionRow.addView(btnAddCat)
+        actionRow.addView(horizontalSpace(6))
+        actionRow.addView(btnSettings)
+        actionRow.addView(horizontalSpace(6))
+        actionRow.addView(btnSkipHeader)
+        actionRow.addView(horizontalSpace(6))
+        actionRow.addView(btnUndoHeader)
 
         header.addView(topRow)
+        header.addView(actionRow)
         root.addView(header)
 
         // Stage Preview Media
@@ -446,20 +633,95 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(10), dp(12), dp(6))
         }
 
+        // Container Layar Awal / Selesai Sortir
+        centerStateContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+
+        centerInfoTitle = TextView(this).apply {
+            text = "Siap Menyortir Media"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(6))
+        }
+
+        centerInfoDesc = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#FBBF24"))
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(16))
+        }
+
+        btnSortSkipped = Button(this).apply {
+            text = "Sortir Media yang Dilewati"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            background = createRoundedBg("#D97706", dp(12).toFloat())
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+            setOnClickListener { retrySkippedMedia() }
+        }
+
+        btnRepeatFolder = Button(this).apply {
+            text = "Ulangi / Cek Lagi Folder Ini"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            background = createRoundedBg("#3B82F6", dp(12).toFloat())
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+            setOnClickListener {
+                currentDir?.let { loadDirectory(it, allowEmptyCompletion = true) }
+            }
+        }
+
         btnPickFolder = Button(this).apply {
             text = "Pilih Folder Foto / Video"
             setTextColor(Color.parseColor("#052E16"))
             textSize = 15f
+            isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             background = createRoundedBg("#22C55E", dp(14).toFloat())
             setPadding(dp(24), dp(14), dp(24), dp(14))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
             setOnClickListener { checkStorageAndPickFolder() }
         }
+
+        centerStateContainer.addView(centerInfoTitle)
+        centerStateContainer.addView(centerInfoDesc)
+        centerStateContainer.addView(btnSortSkipped)
+        centerStateContainer.addView(btnRepeatFolder)
+        centerStateContainer.addView(btnPickFolder)
 
         cardContainer = FrameLayout(this).apply {
             visibility = View.GONE
@@ -521,7 +783,7 @@ class MainActivity : AppCompatActivity() {
         cardContainer.addView(badgeRight)
         cardContainer.addView(badgeLeft)
 
-        stage.addView(btnPickFolder)
+        stage.addView(centerStateContainer)
         stage.addView(cardContainer)
         root.addView(stage)
 
@@ -687,6 +949,16 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
     }
 
+    private fun updateHeaderActionStates() {
+        val hasActiveMedia = currentDir != null && currentIndex < mediaFiles.size
+        btnSkipHeader.alpha = if (hasActiveMedia) 1f else 0.45f
+        btnSkipHeader.isEnabled = hasActiveMedia
+
+        val canUndo = historyStack.isNotEmpty()
+        btnUndoHeader.alpha = if (canUndo) 1f else 0.45f
+        btnUndoHeader.isEnabled = canUndo
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupVideoTouchGesture(overlay: View) {
         var downX = 0f
@@ -760,7 +1032,7 @@ class MainActivity : AppCompatActivity() {
         return Button(this).apply {
             text = label
             setTextColor(Color.WHITE)
-            textSize = 11f
+            textSize = 11.5f
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             background = createRoundedBg(hexColor, dp(8).toFloat())
@@ -768,7 +1040,25 @@ class MainActivity : AppCompatActivity() {
             minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createToolbarButton(label: String, hexColor: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            background = createRoundedBg(hexColor, dp(8).toFloat())
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(6), dp(7), dp(6), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { onClick() }
         }
     }
@@ -1165,7 +1455,7 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
-    private fun loadDirectory(dir: File) {
+    private fun loadDirectory(dir: File, allowEmptyCompletion: Boolean = false) {
         if (!dir.exists() || !dir.isDirectory) {
             Toast.makeText(this, "Folder nggak ditemuin", Toast.LENGTH_SHORT).show()
             return
@@ -1176,21 +1466,35 @@ class MainActivity : AppCompatActivity() {
             file.isFile && file.extension.lowercase() in allValidExts
         }?.sortedBy { it.name.lowercase() } ?: emptyList()
 
-        if (files.isEmpty()) {
+        if (files.isEmpty() && !allowEmptyCompletion) {
             Toast.makeText(this, "Nggak ada file foto atau video di folder ini", Toast.LENGTH_SHORT).show()
             return
         }
 
+        stopVideoSafely()
         currentDir = dir
+        saveLastFolder(dir.absolutePath)
         ensureSubfolders()
         mediaFiles = files
         currentIndex = 0
         historyStack.clear()
+        skippedFiles.clear()
 
-        btnPickFolder.visibility = View.GONE
-        cardContainer.visibility = View.VISIBLE
-        bottomPanel.visibility = View.VISIBLE
+        renderCurrentMedia()
+    }
 
+    private fun retrySkippedMedia() {
+        val validSkipped = skippedFiles.filter { it.exists() }
+        if (validSkipped.isEmpty()) {
+            Toast.makeText(this, "Semua file yang dilewati sudah nggak ada di folder utama", Toast.LENGTH_SHORT).show()
+            skippedFiles.clear()
+            renderCurrentMedia()
+            return
+        }
+        mediaFiles = validSkipped
+        currentIndex = 0
+        historyStack.clear()
+        skippedFiles.clear()
         renderCurrentMedia()
     }
 
@@ -1223,27 +1527,57 @@ class MainActivity : AppCompatActivity() {
 
         if (currentIndex >= mediaFiles.size) {
             currentIsVideo = false
-            statusText.text = "Selesai! Semua media udah disortir"
-            filenameText.text = "Subfolder tersimpan di ${currentDir?.name}"
             cardContainer.visibility = View.GONE
             bottomPanel.visibility = View.GONE
+            centerStateContainer.visibility = View.VISIBLE
+
+            val dirName = currentDir?.name ?: "Folder"
+            val unSortedExisting = skippedFiles.filter { it.exists() }
+
+            centerInfoTitle.visibility = View.VISIBLE
+            centerInfoDesc.visibility = View.VISIBLE
+            btnRepeatFolder.visibility = View.VISIBLE
             btnPickFolder.text = "Pilih Folder Lain"
-            btnPickFolder.visibility = View.VISIBLE
+
+            if (unSortedExisting.isNotEmpty()) {
+                statusText.text = "Selesai! (${unSortedExisting.size} media belum tersortir)"
+                filenameText.text = "Folder aktif: $dirName"
+                centerInfoTitle.text = "Ada ${unSortedExisting.size} Media Belum Tersortir"
+                centerInfoDesc.setTextColor(Color.parseColor("#FBBF24"))
+                centerInfoDesc.text = "Kamu melewati ${unSortedExisting.size} file di folder \"$dirName\". File tersebut masih berada di folder utama."
+                btnSortSkipped.text = "Sortir Media yang Dilewati (${unSortedExisting.size})"
+                btnSortSkipped.visibility = View.VISIBLE
+            } else {
+                statusText.text = "Selesai! Semua media udah disortir"
+                filenameText.text = "Subfolder tersimpan di $dirName"
+                centerInfoTitle.text = "Semua Media Sudah Tersortir!"
+                centerInfoDesc.setTextColor(Color.parseColor("#A1A1AA"))
+                centerInfoDesc.text = "Seluruh foto dan video di folder \"$dirName\" sudah dipindahkan ke subfolder masing-masing."
+                btnSortSkipped.visibility = View.GONE
+            }
+
+            updateHeaderActionStates()
             return
         }
+
+        centerStateContainer.visibility = View.GONE
+        cardContainer.visibility = View.VISIBLE
+        bottomPanel.visibility = View.VISIBLE
 
         val file = mediaFiles[currentIndex]
         val ext = file.extension.lowercase()
         currentIsVideo = ext in videoExts
+        val folderLabel = currentDir?.name ?: ""
+        val skipInfo = if (skippedFiles.isNotEmpty()) "  •  Skip: ${skippedFiles.size}" else ""
 
         if (currentIsVideo) {
-            statusText.text = "[VIDEO]  File ${currentIndex + 1} dari ${mediaFiles.size}"
+            statusText.text = "[$folderLabel] Video ${currentIndex + 1}/${mediaFiles.size}$skipInfo"
             filenameText.text = file.name
             videoWrapper.visibility = View.VISIBLE
             videoControlBar.visibility = View.VISIBLE
             startVideoPlayer(file)
         } else {
-            statusText.text = "[FOTO]  File ${currentIndex + 1} dari ${mediaFiles.size}"
+            statusText.text = "[$folderLabel] Foto ${currentIndex + 1}/${mediaFiles.size}$skipInfo"
             filenameText.text = file.name
             photoView.visibility = View.VISIBLE
             photoZoomBar.visibility = View.VISIBLE
@@ -1252,6 +1586,8 @@ class MainActivity : AppCompatActivity() {
             val bitmap = decodeSampledBitmap(file, 1440, 1440)
             photoView.setImageBitmap(bitmap)
         }
+
+        updateHeaderActionStates()
     }
 
     private fun startVideoPlayer(file: File) {
@@ -1403,7 +1739,7 @@ class MainActivity : AppCompatActivity() {
                     srcFile.copyTo(destFile, overwrite = true)
                     srcFile.delete()
                 }
-                historyStack.addLast(SortRecord(srcFile, destFile, currentIndex))
+                historyStack.addLast(SortRecord(srcFile, destFile, currentIndex, wasSkipped = false))
             }
             currentIndex++
             renderCurrentMedia()
@@ -1413,13 +1749,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun skipCurrentMedia() {
+        if (isAnimating || currentDir == null || currentIndex >= mediaFiles.size) return
+        stopVideoSafely()
+
+        val srcFile = mediaFiles[currentIndex]
+        if (srcFile.exists() && !skippedFiles.contains(srcFile)) {
+            skippedFiles.add(srcFile)
+        }
+        historyStack.addLast(SortRecord(srcFile, null, currentIndex, wasSkipped = true))
+        currentIndex++
+        renderCurrentMedia()
+    }
+
     private fun undoLastMove() {
         if (isAnimating || historyStack.isEmpty()) return
         stopVideoSafely()
         val last = historyStack.removeLast()
 
         try {
-            if (last.movedFile.exists()) {
+            if (last.wasSkipped) {
+                skippedFiles.remove(last.originalFile)
+            } else if (last.movedFile != null && last.movedFile.exists()) {
                 val restored = last.movedFile.renameTo(last.originalFile)
                 if (!restored) {
                     last.movedFile.copyTo(last.originalFile, overwrite = true)
@@ -1461,6 +1812,10 @@ class MainActivity : AppCompatActivity() {
             val matched = categories.find { it.key.equals(pressedChar, ignoreCase = true) }
             if (matched != null) {
                 executeMove(matched.folder)
+                return true
+            }
+            if (pressedChar == "0" || pressedChar == "s") {
+                skipCurrentMedia()
                 return true
             }
             if (pressedChar == "z") {
