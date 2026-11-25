@@ -1,0 +1,18 @@
+name: Buat Kunci Permanen
+on:
+  workflow_dispatch:
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Keystore
+        run: |
+          keytool -genkeypair -v -keystore keystore.jks -alias sortirkey -keyalg RSA -keysize 2048 -validity 10000 -storepass sortirmedia123 -keypass sortirmedia123 -dname "CN=SortirMedia, O=SortirMedia, C=ID"
+          base64 -w 0 keystore.jks > keystore_base64.txt
+
+      - name: Upload Kunci
+        uses: actions/upload-artifact@v4
+        with:
+          name: kunci-permanen
+          path: keystore_base64.txt
