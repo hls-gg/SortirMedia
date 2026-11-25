@@ -25,6 +25,14 @@ jobs:
         with:
           gradle-version: 8.7
 
+      - name: Decode Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/keystore.jks
+          fi
+
       - name: Build APK
         run: gradle assembleDebug
 
@@ -39,14 +47,3 @@ jobs:
           name: SortirMedia v1.0.${{ github.run_number }}
           files: app/build/outputs/apk/debug/SortirMedia.apk
           make_latest: true
-
-      - name: Decode Keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > app/keystore.jks
-          fi
-
-      - name: Build APK
-        run: gradle assembleDebug
